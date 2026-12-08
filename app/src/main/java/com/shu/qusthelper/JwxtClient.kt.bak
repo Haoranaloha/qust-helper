@@ -1,0 +1,241 @@
+package com.shu.qusthelper
+
+import kotlinx.coroutines.*
+import okhttp3.*
+import java.net.CookieManager
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+/**
+ * 青岛科技大学正方教务系统（jwglxt）客户端 —— 已在电脑上用真实账号验证通过。
+ *
+ * 关键流程（缺一不可）：
+ * 1. GET  xtgl/login_slogin.html           取 csrftoken + JSESSIONID
+ * 2. GET  xtgl/login_getPublicKey.html     取 RSA 公钥，加密密码
+ * 3. POST xtgl/login_slogin.html           yhm/mm(密文)/csrftoken/language
+ * 4. GET  xtgl/index_initMenu.html         建立完整会话（必须！否则课表接口返回HTML）
+ * 5. GET  xtgl/index.html
+ * 6. POST kbcx/xskbcx_cxXsgrkb.html?gnmkdm=N2151&su=学号   xnm/xqm -> 课表JSON
+ */
+class JwxtClient(private val scope: CoroutineScope) {
+
+    companion object {
+        // 教务服务器列表：默认用最快的 5/6 号，慢或失败自动切换
+        // 顺序：6 → 5 → 4 → 3 → 2 → 1
+        val SERVERS = (6 downTo 1).map { "http://jwglxt$it.qust.edu.cn/jwglxt" }
+        @Volatile var BASE = SERVERS[0]
+        @Volatile var serverLocked = false
+        @Volatile var serverIndex = 0
+        val UA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
+
+        /** 全局共享实例：课表刷新与空教室查询共用同一登录会话 */
+        @Volatile
+        private var shared: JwxtClient? = null
+        fun shared(scope: CoroutineScope): JwxtClient =
+            shared ?: synchronized(this) {
+                shared ?: JwxtClient(scope).also { shared = it }
+            }
+    }
+
+    private val cookieStore = HashMap<String, List<Cookie>>()
+
+    private val client: OkHttpClient = TrustAll.apply(
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .cookieJar(object : CookieJar {
+                override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+                    cookieStore[url.host] = cookies
+                }
+                override fun loadForRequest(url: HttpUrl): List<Cookie> =
+                    cookieStore[url.host] ?: emptyList()
+            })
+            .followRedirects(true)
+    ).build()
+
+    var loggedInUser: String? = null
+        private set
+
+    /** 是否已有可用登录会话 */
+    val isLoggedIn: Boolean get() = loggedInUser != null
+
+    private fun get(url: String): Response {
+        val req = Request.Builder().url(url).get().header("User-Agent", UA).build()
+        return client.newCall(req).execute()
+    }
+
+    private fun postForm(url: String, form: Map<String, String>): Response {
+        val body = FormBody.Builder().apply { form.forEach { (k, v) -> add(k, v) } }.build()
+        val req = Request.Builder().url(url).post(body)
+            .header("User-Agent", UA)
+            .header("Referer", "$BASE/xtgl/login_slogin.html")
+            .build()
+        return client.newCall(req).execute()
+    }
+
+    /** @return null=成功；其它=错误信息 */
+    suspend fun login(user: String, pass: String): String? = withContext(Dispatchers.IO) {
+            // —— 服务器选择：已缓存则直接用；否则并发测速选最快 ——
+            run {
+                cookieStore.clear()
+                if (serverLocked) return@run   // 已锁定可用服务器，不再重复测速
+                val fastest = java.util.concurrent.ConcurrentHashMap<String, Long>()
+                SERVERS.map { base ->
+                    Thread {
+                        val t0 = System.currentTimeMillis()
+                        try {
+                            val req = Request.Builder()
+                                .url("$base/xtgl/login_slogin.html")
+                                .header("User-Agent", "Mozilla/5.0")
+                                .build()
+                            client.newCall(req).execute().use { resp ->
+                                if (resp.isSuccessful) fastest[base] = System.currentTimeMillis() - t0
+                            }
+                        } catch (_: Exception) {}
+                    }.apply { isDaemon = true }.start()
+                }
+                val deadline = System.currentTimeMillis() + 3000
+                while (System.currentTimeMillis() < deadline && fastest.isEmpty()) Thread.sleep(100)
+                if (fastest.isNotEmpty()) {
+                    BASE = fastest.entries.minByOrNull { it.value }!!.key
+                }
+            }
+
+        try {
+            // 关键：清掉旧会话，保证拿到全新登录页和token
+            cookieStore.clear()
+
+            // 1. 登录页拿 token（若已跳转到主页说明会话仍有效）
+            get("$BASE/xtgl/login_slogin.html").use { page ->
+                val finalUrl = page.request.url.toString()
+                val html = page.body?.string() ?: ""
+                val token = Regex("name=\"csrftoken\" value=\"([^\"]+)\"").find(html)?.groupValues?.get(1)
+                if (token == null) {
+                    if (!finalUrl.contains("login_slogin")) {
+                        // 已是登录态，直接补齐会话即可
+                        get("$BASE/xtgl/index_initMenu.html").use { it.close() }
+                        get("$BASE/xtgl/index.html").use { it.close() }
+                        loggedInUser = user
+                        return@withContext null
+                    }
+                    return@withContext "教务系统页面打开失败，请稍后再试"
+                }
+
+                // 2. RSA 公钥加密密码
+                var enPass = pass
+                runCatching {
+                    get("$BASE/xtgl/login_getPublicKey.html?time=${System.currentTimeMillis()}").use { pk ->
+                        val obj = JSONObject(pk.body?.string() ?: "{}")
+                        val modulus = obj.optString("modulus", "")
+                        val exponent = obj.optString("exponent", "")
+                        if (modulus.isNotEmpty())
+                            enPass = RsaEncrypt.encryptPassword(pass, modulus, exponent)
+                    }
+                }
+
+                // 3. 提交登录
+                postForm("$BASE/xtgl/login_slogin.html", mapOf(
+                    "yhm" to user, "mm" to enPass,
+                    "csrftoken" to token, "language" to "zh_CN"
+                )).use { resp ->
+                    val bodyText = resp.body?.string() ?: ""
+                    when {
+                        bodyText.contains("用户名或密码不正确") -> return@withContext "学号或密码不正确"
+                        bodyText.contains("用户不存在") -> return@withContext "该学号不存在"
+                        bodyText.contains("验证码错误") || bodyText.contains("请输入验证码") ->
+                            return@withContext "触发验证码：请先用浏览器登录一次教务系统再试"
+                        else -> {}
+                    }
+                }
+            }
+
+            // 4 & 5. 建立完整会话（关键步骤）
+            get("$BASE/xtgl/index_initMenu.html").use { it.close() }
+            get("$BASE/xtgl/index.html").use { it.close() }
+
+            loggedInUser = user
+            serverLocked = true   // 这台服务器能正常登录，锁定它
+            null
+        } catch (e: Exception) {
+            // 网络类错误：换下一台服务器重试一次
+            serverIndex = (serverIndex + 1) % SERVERS.size
+            BASE = SERVERS[serverIndex]
+            serverLocked = false
+            try {
+                cookieStore.clear()
+                // 重走一遍登录流程（简化：递归一次）
+                if (retryCount.incrementAndGet() <= 1) {
+                    val r = login(user, pass)
+                    retryCount.decrementAndGet()
+                    return@withContext r
+                }
+            } catch (_: Exception) {}
+            "无法连接教务系统，请检查网络后重试"
+        }
+    }
+
+    private val retryCount = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /** 拉取课表原始 JSON（含 kbList 数组） */
+
+    /** 带自动重登的 POST：返回体非 JSON 时重登一次再试 */
+    private suspend fun postWithRelogin(user: String, url: String, form: Map<String, String>): Result<String> =
+        withContext(Dispatchers.IO) {
+            suspend fun once(): Pair<Boolean, String> {
+                postForm(url, form).use { resp ->
+                    val t = resp.body?.string() ?: ""
+                    return Pair(t.trimStart().startsWith("{"), t)
+                }
+            }
+            val (ok1, body1) = once()
+            if (ok1) return@withContext Result.success(body1)
+            // 第一次失败：重新登录再试一次
+            val err = login(user, prefsPass ?: "")
+            if (err != null) return@withContext Result.failure(Exception(err))
+            val (ok2, body2) = once()
+            if (ok2) Result.success(body2)
+            else Result.failure(Exception("教务系统响应异常，请稍后再试"))
+        }
+
+    private var prefsPass: String? = null
+    fun setStoredPass(p: String?) { prefsPass = p }
+
+    suspend fun fetchKb(xnm: String, xqm: String): Result<String> {
+        val user = loggedInUser ?: return Result.failure(IllegalStateException("未登录"))
+        val url = "$BASE/kbcx/xskbcx_cxXsgrkb.html?gnmkdm=N2151&su=$user"
+        return postWithRelogin(user, url, mapOf("xnm" to xnm, "xqm" to xqm, "gnmkdm" to "N2151"))
+    }
+
+    /**
+     * 查询空闲教室（场地借用-空闲教室）
+     * 固定：四方校区(xqh_id=1) + 多媒体教室(cdlb_id=001)
+     * @param zcd 周次位图（第n周 = 2^(n-1)）
+     * @param xqj 星期，如 "1" 或 "1,3"
+     * @param jcd 节次位图（第1节=1，第2节=2，1-2节=3）
+     */
+        suspend fun fetchFreeRooms(zcd: Int, xqj: String, jcd: Int, lh: String = ""): Result<String> {
+        val user = loggedInUser ?: return Result.failure(IllegalStateException("未登录"))
+        val url = "$BASE/cdjy/cdjy_cxKxcdlb.html?doType=query"
+        val form = mapOf(
+            "xnm" to Term.current().xnm,
+            "xqm" to Term.current().xqm,
+            "xqh_id" to "1",           // 四方校区
+            "cdlb_id" to "001",        // 多媒体教室
+            "cdejlb_id" to "",
+            "qszws" to "", "jszws" to "", "cdmc" to "", "cd_id" to "",
+            "lh" to lh,                // 楼号：空=全部，1001=一教 1002=二教 1003=三教
+            "jyfs" to "0",
+            "zcd" to zcd.toString(),
+            "xqj" to xqj,
+            "jcd" to jcd.toString(),
+            "cdjylx" to "", "zysx" to "", "sflb" to "", "hbsl" to "", "bbsl" to "",
+            "sfyzz" to "", "sfjtjs" to "", "tjsl" to "", "tymbsl" to "", "yczb" to "", "zws" to "",
+            "sfbhkc" to "", "kszws1" to "",
+            "queryModel.showCount" to "100",
+            "queryModel.currentPage" to "1",
+            "queryModel.totalResult" to "-1",
+            "queryModel.pageIndex" to "1"
+        )
+        return postWithRelogin(user, url, form)
+    }
+}

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- ics 导出 -->
+    <cache-path name="export" path="export/" />
+    <!-- 分享长图 -->
+    <cache-path name="share" path="share/" />
+    <!-- 兜底：整个 cache 目录 -->
+    <cache-path name="cache_all" path="." />
+</paths>

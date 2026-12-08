@@ -1,0 +1,137 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.shu.qusthelper">
+
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.CAMERA"/>
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <uses-feature android:name="android.hardware.camera" android:required="false"/>
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>
+    <queries>
+        <package android:name="com.xiaolian.prometheus" />
+        <package android:name="com.zhuochi.hydream" />
+        <package android:name="com.taobao.taobao" />
+        <package android:name="com.xunmeng.pinduoduo" />
+        <package android:name="com.cainiao.wireless" />
+    </queries>
+    <application
+        android:label="小勤爱学习"
+        android:icon="@mipmap/ic_launcher"
+        android:theme="@style/Theme.AppCompat.Light.NoActionBar"
+        android:usesCleartextTraffic="true">
+        <!-- 启动入口：新版 Compose 界面 -->
+        <activity android:name=".compose.ComposeMainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+        <!-- 桌面小组件：下一节 -->
+        <receiver android:name=".widget.ScheduleWidget" android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_schedule_info"/>
+        </receiver>
+
+        <receiver android:name=".reminder.ClassReminderReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="com.shu.qusthelper.CLASS_REMINDER"/>
+            </intent-filter>
+        </receiver>
+
+        <receiver android:name=".reminder.ReminderBootReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths"/>
+        </provider>
+
+        <activity
+            android:name=".compose.RoomOccupancyActivity"
+            android:label="教室占用"
+            android:exported="false" />
+
+        <activity
+            android:name=".compose.SettingsActivity"
+            android:label="设置"
+            android:exported="false" />
+
+        <activity android:name=".compose.CampusServicesActivity" android:exported="false" />
+        <activity android:name=".compose.ElectricityLedgerActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".compose.LaundryReminderActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <receiver android:name=".compose.LaundryReminderReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
+        <activity android:name=".compose.ScanActivity" android:exported="false" />
+        <activity android:name=".compose.FriendAvailabilityActivity" android:exported="false" />
+        <activity android:name=".compose.CetReminderActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".compose.GraduateDirectoryActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".compose.ChangeLogActivity" android:exported="false" />
+        <activity android:name=".compose.BackupActivity" android:exported="false" />
+        <activity android:name=".compose.OfficialSeatActivity" android:exported="false" />
+        <activity android:name=".compose.SeatNativeActivity" android:exported="false" />
+        <activity android:name=".compose.PickupActivity" android:exported="false" />
+        <receiver android:name=".compose.CetReminderReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
+        <activity
+            android:name=".compose.TodoActivity"
+            android:label="待办 / 日程"
+            android:exported="false" />
+
+        <activity
+            android:name=".compose.NoticeActivity"
+            android:label="通知公告"
+            android:exported="false" />
+
+        <activity
+            android:name=".compose.AssistantActivity"
+            android:label="小勤助手"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".PortalLoginActivity"
+            android:label="门户登录"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <activity
+            android:name=".WebLoginActivity"
+            android:label="网页登录"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <activity android:name=".FreeRoomActivity" android:exported="false"/>
+        <activity android:name=".compose.AcademicActivity" android:exported="false"/>
+        <activity android:name=".compose.CalendarActivity" android:exported="false"/>
+        <receiver android:name=".NightSyncReceiver" android:exported="false"/>
+        <receiver android:name=".reminder.ExamReminderReceiver" android:exported="false"/>
+        <receiver android:name=".reminder.SeatReminderReceiver" android:exported="false"/>
+    </application>
+</manifest>
